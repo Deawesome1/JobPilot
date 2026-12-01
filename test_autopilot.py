@@ -35,7 +35,7 @@ class AutoTests(unittest.TestCase):
     def test_browser_confirm_and_unknown_question(self):
         from playwright.sync_api import sync_playwright
         base='<form method="post" action="/apply"><label>Full name<input required name="name"></label><label>Email<input required name="email" type="email"></label><label>Resume<input required name="resume" type="file"></label>{}<button type="submit">Submit application</button></form>'
-        for extra,should_submit in [('',True),('<label>Unknown required answer<input required name="unknown"></label>',False)]:
+        for extra,should_submit in [('',True),('<label>Unknown required answer<input required name="unknown"></label>',False),('<fieldset><legend>Are you available to travel?</legend><label>Yes<input type="radio" name="travel" required value="yes"></label><label>No<input type="radio" name="travel" value="no"></label></fieldset>',False)]:
             posts=[]
             with sync_playwright() as pw:
                 browser=pw.chromium.launch(executable_path=shutil.which('chromium'),headless=True,args=['--no-sandbox']); page=browser.new_page()
@@ -46,5 +46,9 @@ class AutoTests(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(ValueError,'Unanswered field'): a.generic_submit(page,self.p,{'origin':'https://example.com'})
                         self.assertEqual(page.evaluate('window.posts'),0)
+                        self.assertEqual(page.locator('input[name=name]').input_value(),'')
+                        if 'travel' in extra:
+                            a.generic_submit(page,{**self.p,'answers':{'Are you available to travel?':'Yes'}},{'origin':'https://example.com'})
+                            self.assertEqual(page.evaluate('window.posts'),1)
                 browser.close()
 if __name__=='__main__': unittest.main()

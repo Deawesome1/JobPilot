@@ -62,7 +62,10 @@ def eligible(j,m,settings):
     g=m['geo']
     if g in ('Indiana','home state'): return True
     if g.startswith('US remote'):
-        if re.search(r'\b(?:excluding|except|not available in|cannot hire in)\s+Indiana\b',j['description'],re.I): return False
+        home=settings.get('home_state','')
+        if home in core.STATES:
+            names=(home,core.STATE_NAMES[core.STATES.index(home)])
+            if re.search(r'\b(?:excluding|except|not available in|cannot hire in)\s+(?:'+'|'.join(map(re.escape,names))+r')\b',j['description'],re.I): return False
         return bool(settings['remote'])
     if g in ('neighboring state','US relocation'):
         return settings['relocation']=='any' or (settings['relocation']=='assistance' and m['relocation'].startswith('mentioned'))
@@ -173,7 +176,7 @@ def generic_submit(page,p,site):
     if submit.count()!=1 or not submit.is_visible(): raise ValueError('No unique application submit control')
     if form.evaluate('(e)=>e.method.toLowerCase()')!='post' or (submit.get_attribute('formmethod') or 'post').lower()!='post': raise ValueError('Non-POST form is not supported')
     if core.origin(form.evaluate('(e)=>e.action'))!=site['origin'] or (submit.get_attribute('formaction') and core.origin(submit.evaluate('(e)=>e.formAction'))!=site['origin']): raise ValueError('Unexpected form action')
-    vals=apply.known_values(p); answers={norm(k):str(v) for k,v in p.get('answers',{}).items()}; answers.update(p.get('_job_answers',{})); filled=set(); plan=[]; missing=[]; seen_labels=set()
+    vals=apply.known_values(p); answers={norm(k):str(v) for k,v in p.get('answers',{}).items()}; answers.update(p.get('_job_answers',{})); filled=set(); plan=[]; missing=[]; seen_labels=set(); seen_radios=set()
     controls=form.locator('input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]),select,textarea')
     if form.locator('[role=combobox], [role=checkbox], [role=radio], [contenteditable=true]').count(): raise ValueError('Custom controls need a verified adapter')
     for c in controls.all():
@@ -182,6 +185,39 @@ def generic_submit(page,p,site):
             if required: raise ValueError('Hidden required field')
             continue
         if c.is_disabled(): continue
+        if typ=='radio':
+            group_name=c.get_attribute('name')
+            if not group_name: raise ValueError('Unnamed radio group requires manual review')
+            if group_name in seen_radios: continue
+            seen_radios.add(group_name)
+            members=[x for x in form.locator('input[type=radio]').all() if x.get_attribute('name')==group_name]
+            if not members or any(not x.is_visible() for x in members):
+                raise ValueError('Hidden radio group requires a verified adapter')
+            group_labels=[norm(x.evaluate("""e=>{const group=e.closest('fieldset,[role=radiogroup]');if(!group)return '';
+                const legend=group.querySelector('legend');if(legend)return legend.innerText;
+                return group.getAttribute('aria-label')||(group.getAttribute('aria-labelledby')||'').split(/\\s+/).map(id=>document.getElementById(id)?.innerText||'').join(' ');}""")) for x in members]
+            if len(set(group_labels))!=1 or not group_labels[0]: raise ValueError('Radio question has no unique accessible group label')
+            label=group_labels[0]
+            if label in seen_labels: raise ValueError('Duplicate field label requires adapter: '+label)
+            seen_labels.add(label)
+            if intake.SENSITIVE.search(label): raise ValueError('Sensitive or attestation question requires manual review: '+label)
+            choices={}
+            for x in members:
+                if x.is_disabled(): continue
+                choice=x.evaluate("""e=>[...(e.labels||[])].map(l=>l.innerText.trim()).filter(Boolean).join(' ')||e.getAttribute('aria-label')||''""").strip()
+                if not choice or choice in choices: raise ValueError('Radio options not uniquely labeled: '+label)
+                choices[choice]=x
+            if not choices: raise ValueError('No available radio options: '+label)
+            key=next((k for k,ls in LABELS.items() if label in ls),None)
+            value=answers.get(label,'') if label in p.get('_job_answers',{}) else (vals.get(key,'') if key else answers.get(label,''))
+            if not value and key: value=answers.get(label,'')
+            value=intake.choice_value(value,list(choices),key)
+            if not value:
+                if any(x.evaluate('(e)=>e.required||e.getAttribute("aria-required")==="true"||e.checked') for x in members):
+                    missing.append(intake.question(label,key,'radio',list(choices)))
+                continue
+            plan.append((choices[value],'radio',key,'INPUT',value))
+            continue
         labels=c.evaluate('''e=>[...(e.labels||[])].map(x=>x.innerText).concat([e.getAttribute('aria-label')||''])'''); label=next((norm(x) for x in labels if norm(x)), '')
         key=next((k for k,ls in LABELS.items() if label in ls),None)
         if label and label in seen_labels: raise ValueError('Duplicate label requires adapter: '+label)
@@ -207,6 +243,7 @@ def generic_submit(page,p,site):
     # Do not fill or upload anything until all supported required questions are answered.
     for c,typ,key,tag,val in plan:
         if typ=='file': c.set_input_files(val)
+        elif typ=='radio': c.check()
         elif tag=='SELECT': c.select_option(label=val)
         else: c.fill(str(val))
         if key: filled.add(key)
@@ -238,7 +275,7 @@ def settings_of(d):
     return dict(roles=roles,min_score=max(48,min(100,int(d.get('min_score',60)))),max_years=max(3,min(8,int(d.get('max_years',3)))),limit=max(1,min(100,int(d.get('limit',50)))),queries=max(0,min(150,int(d.get('queries',12)))),relocation=reloc,remote=d.get('remote') is True,auto=d.get('auto') is True)
 
 def start(d):
-    s=settings_of(d); p=core.load_profile()
+    s=settings_of(d); p=core.load_profile(); s['home_state']=p.get('state','')
     if not resumes(p): raise ValueError('Import at least one resume first')
     if s['auto'] and p.get('profile_review_required'): raise ValueError('Review and save the imported profile before auto submission')
     if s['auto'] and not (p.get('name') and p.get('email') and d.get('approved') is True): raise ValueError('Save name and email and approve the batch before auto submission')
