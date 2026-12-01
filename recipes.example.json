@@ -1,0 +1,11 @@
+[
+  {
+    "authorized": false,
+    "origin": "https://careers.example.com",
+    "path_prefix": "/apply/",
+    "form_selector": "form#application",
+    "fields": {"name":"input#name", "email":"input#email", "resume":"input#resume"},
+    "submit_selector": "button[type=submit]",
+    "success_selector": "#application-confirmation"
+  }
+]
