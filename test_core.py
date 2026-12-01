@@ -29,6 +29,18 @@ class Test(unittest.TestCase):
     def test_greenhouse(self):
         with patch('core.get_json',return_value={'jobs':[{'title':'Data Analyst','location':{'name':'Indiana'},'content':'<p>SQL</p>','absolute_url':'https://example.com/1'}]}):
             self.assertEqual(next(core.board_jobs('greenhouse','example','Example'))['description'],'SQL')
+    def test_response_limit_is_explicit(self):
+        from io import BytesIO
+        with patch('core.JSON_LIMIT',5),patch('core.urlopen',return_value=BytesIO(b'{"long":true}')):
+            with self.assertRaises(core.ResponseTooLarge): core.get_json('https://example.com')
+    def test_greenhouse_large_board_fallback(self):
+        base='https://boards-api.greenhouse.io/v1/boards/example'
+        rows={'jobs':[{'id':1,'title':'Data Analyst','absolute_url':'https://example.com/1','location':{'name':'Indiana'}},{'id':2,'title':'Marketing Manager'}]}
+        with patch('core.get_json',side_effect=[core.ResponseTooLarge('too large'),rows,{'content':'<p>SQL</p>'}]) as mock,patch('core.time.sleep'):
+            found=list(core.board_jobs('greenhouse','example','Example',roles=['data analyst']))
+        self.assertEqual(len(found),1)
+        self.assertEqual(found[0]['description'],'SQL')
+        self.assertEqual([c.args[0] for c in mock.call_args_list],[base+'/jobs?content=true',base+'/jobs',base+'/jobs/1'])
     def test_lever(self):
         with patch('core.get_json',return_value=[{'text':'QA Engineer','categories':{'location':'Remote'},'descriptionPlain':'Python','hostedUrl':'https://example.com/1','applyUrl':'https://example.com/2','workplaceType':'remote'}]):
             self.assertEqual(next(core.board_jobs('lever','example','Example'))['remote'],1)

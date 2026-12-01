@@ -4,6 +4,7 @@ from pathlib import Path
 from contextlib import contextmanager
 from urllib.parse import quote, urlencode, urlsplit, parse_qsl, urlunsplit
 from urllib.request import Request, urlopen
+from urllib.error import HTTPError
 from html.parser import HTMLParser
 
 ROOT=Path(__file__).resolve().parent
@@ -98,13 +99,47 @@ def classify(j,p):
     if geo in ('neighboring state','US relocation'): flags.append('Relocation: '+relocation)
     return dict(score=max(0,min(100,score)),geo=geo,relocation=relocation,roles=hits,skills=skills,missing=missing,flags=flags)
 
+class ResponseTooLarge(ValueError):
+    """A bounded JSON response exceeded the configured maximum."""
+
+JSON_LIMIT=30_000_000
+
 def get_json(url,headers=None):
-    req=Request(url,headers={'User-Agent':'JobPilot-personal-search/0.1','Accept':'application/json',**(headers or {})})
-    with urlopen(req,timeout=25) as r: return json.loads(r.read(30_000_000))
-def board_jobs(source,board,company):
+    req=Request(url,headers={'User-Agent':'JobPilot-personal-search/0.3','Accept':'application/json',**(headers or {})})
+    with urlopen(req,timeout=25) as response:
+        data=response.read(JSON_LIMIT+1)
+    if len(data)>JSON_LIMIT:
+        raise ResponseTooLarge(f'JSON response exceeds {JSON_LIMIT:,} bytes')
+    return json.loads(data)
+
+def greenhouse_rows(base,roles=None):
+    """Use lightweight metadata + selected job details for very large boards."""
+    try:
+        yield from get_json(base+'/jobs?content=true')['jobs']
+        return
+    except ResponseTooLarge:
+        pass
+    for row in get_json(base+'/jobs')['jobs']:
+        if roles and not any(has(row['title'],role) for role in roles):
+            continue
+        ident=quote(str(row['id']),safe='')
+        # Fail closed if a listing vanishes or has no usable description.
+        try:
+            detail=get_json(base+'/jobs/'+ident)
+        except HTTPError as exc:
+            if exc.code in (404,410):
+                continue
+            raise
+        finally:
+            time.sleep(.25)
+        if not detail.get('content'):
+            continue
+        yield {**row,**detail}
+
+def board_jobs(source,board,company,roles=None):
     slug=quote(board,safe='')
     if source=='greenhouse':
-        raw=get_json(f'https://boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true')['jobs']
+        raw=greenhouse_rows(f'https://boards-api.greenhouse.io/v1/boards/{slug}',roles)
         for r in raw:
             yield dict(source=source,company=company,title=r['title'],location=(r.get('location') or {}).get('name',''),description=plain(r.get('content')),url=r['absolute_url'],apply_url=r['absolute_url'],remote=0)
     elif source=='lever':

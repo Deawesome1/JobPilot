@@ -300,11 +300,15 @@ def run(p,s):
             if STOP.is_set(): break
             try:
                 n=0
-                for j in core.board_jobs(*b):
+                for j in core.board_jobs(*b,roles=s['roles']):
                     if STOP.is_set(): break
                     if any(core.has(j['title'],r) for r in s['roles']): save(j); n+=1
                 log(f'{b[2]}: {n} title matches'); change(discovered=len(current))
+            except core.HTTPError as e:
+                if e.code in (404,410): log(f'{b[2]}: board unavailable ({e.code}); verify its provider and identifier in Discovery sources')
+                else: log(f'{b[2]}: HTTP {e.code}; source not completed')
             except Exception as e: log(f'{b[2]}: {str(e)[:160]}')
+            finally: change(discovered=len(current))
             time.sleep(.5)
         approved=set(p.get('crawl_origins',[])); crawl=list(dict.fromkeys(p.get('crawl_urls',[])+[u for u in urls if (urlsplit(u).scheme+'://'+urlsplit(u).netloc.lower()) in approved]))
         for u in crawl[:250]:
@@ -344,14 +348,19 @@ def run(p,s):
             log(f'Queued {len(batch)} applications; no submission attempted.'); return
         change(phase='applying'); sites={x['origin']:x for x in p.get('auto_sites',[]) if x.get('authorized') is True}
         # Never navigate unsupported origins or disclose personal data there.
-        if not sites: log('No authorized application sites configured; eligible listings require review.')
+        if not sites: log('No authorized application sites configured. Discovery succeeded; all eligible jobs will be queued, not submitted.')
         supported=[]
         for j,m in ranked:
             if STOP.is_set(): break
             if core.origin(j['apply_url']) in sites: supported.append((j,m))
             else:
                 core.update_status([j['id']],'queued','No authorized submission adapter for '+core.origin(j['apply_url'])); inc('skipped')
+        from collections import Counter
+        origins=Counter(core.origin(j['apply_url']) for j,m in ranked if core.origin(j['apply_url']) not in sites)
+        log(f'Eligible: {len(ranked)}; supported: {len(supported)}; missing authorized adapter: {sum(origins.values())}')
+        for origin,count in origins.most_common(12): log(f'Adapter needed: {origin} ({count} eligible)')
         batch=supported[:s['limit']]
+        if not batch: log('No submissions attempted. Review queued listings or configure permitted and tested adapters.')
         for j,m in batch:
             if STOP.is_set(): break
             i=j['id']; dest=core.origin(j['apply_url']); site=sites.get(dest)
