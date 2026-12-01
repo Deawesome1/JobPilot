@@ -5,7 +5,7 @@ import core,apply,app
 class Test(unittest.TestCase):
     def setUp(self):
         with core.connect() as db: db.execute('DELETE FROM jobs')
-        self.p={**core.DEFAULT,'skills':['python','sql','linux']}
+        self.p={**core.DEFAULT,'state':'IN','city':'Indianapolis','skills':['python','sql','linux']}
     def job(self,**kw):
         return dict(source='test',company='Example',title='Junior Data Analyst',location='Indianapolis, IN',description='Python and SQL',url='https://example.com/job?id=1',apply_url='https://example.com/apply/1',remote=0)|kw
     def test_match(self):

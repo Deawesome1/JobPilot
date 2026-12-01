@@ -52,3 +52,13 @@ The local `data/` folder holds the original résumé, extracted text, profile an
 - Indeed terms: https://www.indeed.com/legal
 
 Future work: broader authorized listing feeds, stale job reconciliation, cross-source deduplication, confirmed screening-answer vault, per-ATS permitted form adapters, résumé variants, optional local Ollama semantic ranking, and confirmation-email reconciliation.
+
+## v0.3 — résumé intake and application questions
+
+Upload a PDF, DOCX or text résumé under Résumé & profile. The local parser fills contact fields, and preserves existing values when another résumé conflicts. Review the proposed fields, edit as necessary and save before unattended submission. New profiles have no hard-coded home location. Set your US state explicitly; non-US search is not supported.
+
+Optional local model: `JOBPILOT_OLLAMA_MODEL=qwen3:8b python app.py`. Install/pull a local model in Ollama first. The optional model is contacted at 127.0.0.1:11434; only literal résumé-backed suggestions are accepted. Model failure falls back to the basic parser. Education extraction is best-effort with Ollama; manual editing is always available. No new dependency or cloud API key is needed.
+
+Needs your input lists supported unanswered required text/select controls. Choose an answer, optionally reuse it in your profile, and start another approved batch after saving. Job-specific answers are local to the listing. Pending jobs are excluded until answered. Only freshly rediscovered eligible listings are retried. Sensitive attestations, unsupported radio/checkbox/custom controls, CAPTCHAs and uncertain submissions require manual review. Do not reuse employer-specific responses for unrelated applications. No applicant data should be committed; keep data/ and custom JOBPILOT_DATA outside Git.
+
+Tests: `python -m unittest -v test_core test_autopilot test_profile_intake`. Browser tests require system Chromium.

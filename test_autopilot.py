@@ -7,7 +7,7 @@ class AutoTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         root=Path(self.temp.name); self.patch=patch.multiple(core,DATA=root,PROFILE=root/'profile.json'); self.patch.start(); self.addCleanup(self.patch.stop)
-        self.p=dict(core.DEFAULT,name='Test Person',email='test@example.com',skills=[])
+        self.p=dict(core.DEFAULT,name='Test Person',email='test@example.com',state='IN',city='Indianapolis',skills=[])
         a.add_resume(self.p,'data.txt',b'Python SQL Excel computer science',['data analyst']); a.add_resume(self.p,'support.txt',b'Linux troubleshooting networking',['IT support'])
     def job(self,**kw): return dict(source='test',company='Test Company',title='Junior Data Analyst',location='Indianapolis, IN',description='Python and SQL',url='https://example.com/job/1',apply_url='https://example.com/apply/1',remote=0)|kw
     def test_resume_variants(self):

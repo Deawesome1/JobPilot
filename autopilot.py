@@ -5,7 +5,7 @@ from urllib.parse import urlsplit, urlencode
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.robotparser import RobotFileParser
 from html.parser import HTMLParser
-import core, apply
+import core, apply, profile_intake as intake
 
 EXTRA_ROLES = {
  'python':['python developer','automation engineer','automation analyst','software developer','data analyst'],
@@ -36,7 +36,7 @@ def add_resume(p,name,blob,roles):
     except Exception:
         path.unlink(missing_ok=True); raise
     rs=[r for r in resumes(p) if r['id']!=ident]; rs.append({'id':ident,'name':Path(name).name,'path':str(path),'text':t,'skills':core.skills_in(t),'roles':roles}); p['resumes']=rs
-    p['resume']=str(path); p['resume_text']=t; p['skills']=list(dict.fromkeys([*p.get('skills',[]),*core.skills_in(t)])); return p
+    p['resume']=str(path); p['resume_text']=t; p['skills']=list(dict.fromkeys([*p.get('skills',[]),*core.skills_in(t)])); return intake.intake(p,t,Path(name).name)
 
 def recommend(p):
     skills=set(p.get('skills',[])); out=list(core.ROLES)
@@ -137,11 +137,11 @@ def board_from_url(url):
     provider={'boards.greenhouse.io':'greenhouse','job-boards.greenhouse.io':'greenhouse','jobs.lever.co':'lever','jobs.ashbyhq.com':'ashby'}.get(host)
     if provider and parts and re.fullmatch(r'[a-zA-Z0-9_-]{1,100}',parts[0]): return [provider,parts[0],parts[0]]
 
-def search_web(roles,limit,stop,report):
+def search_web(roles,limit,stop,report,home_state=''):
     key=os.getenv('BRAVE_SEARCH_API_KEY'); urls=[]
     if not key: report('Web search API key absent; scanning configured public boards and career URLs only.'); return urls
     # Round-robin across regions and titles; never send resume, email or personal details.
-    regions=['Indiana','United States remote','United States relocation assistance','Ohio Illinois Michigan Kentucky']
+    regions=[core.STATE_NAMES[core.STATES.index(home_state)] if home_state in core.STATES else 'United States','United States remote','United States relocation assistance']
     for n in range(limit):
         if stop.is_set(): break
         role=roles[n%len(roles)]; region=regions[(n//len(roles)+n)%len(regions)]
@@ -159,7 +159,7 @@ LABELS={
  'name':['name','full name','legal name'], 'first_name':['first name','given name'], 'last_name':['last name','surname','family name'],
  'email':['email','email address'], 'phone':['phone','phone number','mobile phone','mobile phone number'], 'city':['city'], 'state':['state','state/province'],
  'linkedin':['linkedin','linkedin profile','linkedin profile url','linkedin url'], 'github':['github','github url','github profile'],
- 'website':['website','personal website','portfolio','portfolio url'], 'resume':['resume','résumé','cv','resume/cv','resume / cv','upload resume','attach resume']}
+ 'website':['website','personal website','portfolio','portfolio url'], 'postal_code':['zip','zip code','postal code'], 'country':['country','country of residence'], 'school':['school','university','college','school name','university name'], 'degree':['degree','degree type'], 'major':['major','field of study'], 'graduation_year':['graduation year','year of graduation'], 'resume':['resume','résumé','cv','resume/cv','resume / cv','upload resume','attach resume']}
 def norm(s): return ' '.join(str(s or '').lower().strip().strip('*: ').split())
 
 def generic_submit(page,p,site):
@@ -173,7 +173,7 @@ def generic_submit(page,p,site):
     if submit.count()!=1 or not submit.is_visible(): raise ValueError('No unique application submit control')
     if form.evaluate('(e)=>e.method.toLowerCase()')!='post' or (submit.get_attribute('formmethod') or 'post').lower()!='post': raise ValueError('Non-POST form is not supported')
     if core.origin(form.evaluate('(e)=>e.action'))!=site['origin'] or (submit.get_attribute('formaction') and core.origin(submit.evaluate('(e)=>e.formAction'))!=site['origin']): raise ValueError('Unexpected form action')
-    vals=apply.known_values(p); answers={norm(k):str(v) for k,v in p.get('answers',{}).items()}; filled=set()
+    vals=apply.known_values(p); answers={norm(k):str(v) for k,v in p.get('answers',{}).items()}; answers.update(p.get('_job_answers',{})); filled=set(); plan=[]; missing=[]; seen_labels=set()
     controls=form.locator('input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]),select,textarea')
     if form.locator('[role=combobox], [role=checkbox], [role=radio], [contenteditable=true]').count(): raise ValueError('Custom controls need a verified adapter')
     for c in controls.all():
@@ -184,18 +184,31 @@ def generic_submit(page,p,site):
         if c.is_disabled(): continue
         labels=c.evaluate('''e=>[...(e.labels||[])].map(x=>x.innerText).concat([e.getAttribute('aria-label')||''])'''); label=next((norm(x) for x in labels if norm(x)), '')
         key=next((k for k,ls in LABELS.items() if label in ls),None)
-        val=vals.get(key,'') if key else answers.get(label,'')
+        if label and label in seen_labels: raise ValueError('Duplicate label requires adapter: '+label)
+        if label: seen_labels.add(label)
+        if intake.SENSITIVE.search(label): raise ValueError('Sensitive or attestation question requires manual review: '+label)
+        tag=c.evaluate('(e)=>e.tagName')
+        if typ in ('checkbox','radio','password') or (typ=='file' and key!='resume'):
+            raise ValueError('Choice/consent or unsupported control: '+label)
+        options=c.evaluate('e=>[...e.options].filter(o=>!o.disabled && o.value).map(o=>o.label)') if tag=='SELECT' else []
+        val=answers.get(label,'') if label in p.get('_job_answers',{}) else (vals.get(key,'') if key else answers.get(label,''))
+        if not val and key and key!='resume': val=answers.get(label,'')
+        if tag=='SELECT': val=intake.choice_value(val,options,key) if options else ''
         if not val:
-            if required or typ=='file': raise ValueError('Unanswered field: '+(label or '(unlabeled)'))
-            # Optional unanswered fields may be skipped only if truly blank and not a choice/consent control.
-            if typ in ('checkbox','radio'): raise ValueError('Choice/consent field requires review: '+label)
-            if c.evaluate('(e)=>!!e.value'): raise ValueError('Unverified prefilled field: '+label)
+            if required or typ=='file':
+                if not label or typ=='file' or (tag=='SELECT' and not options): raise ValueError('Unmapped required control: '+(label or '(unlabeled)'))
+                missing.append(intake.question(label,key,'select' if tag=='SELECT' else typ,options))
+            elif c.evaluate('(e)=>!!e.value'): raise ValueError('Unverified prefilled field: '+label)
             continue
-        if typ=='file' and key=='resume': c.set_input_files(val)
-        elif typ in ('checkbox','radio','file','password'): raise ValueError('Choice/consent or unsupported control: '+label)
-        elif c.evaluate('(e)=>e.tagName')=='SELECT': c.select_option(label=val)
-        elif typ in ('','text','email','tel','url','number','date'): c.fill(val)
-        else: raise ValueError('Unsupported field type: '+typ)
+        if tag!='SELECT' and typ not in ('','text','email','tel','url','number','date','file'):
+            raise ValueError('Unsupported field type: '+typ)
+        plan.append((c,typ,key,tag,val))
+    if missing: raise intake.MissingQuestions(missing)
+    # Do not fill or upload anything until all supported required questions are answered.
+    for c,typ,key,tag,val in plan:
+        if typ=='file': c.set_input_files(val)
+        elif tag=='SELECT': c.select_option(label=val)
+        else: c.fill(str(val))
         if key: filled.add(key)
     if not ({'email','resume'}<=filled and ('name' in filled or {'first_name','last_name'}<=filled)): raise ValueError('Identity and resume not all mapped')
     if not form.evaluate('(e)=>e.checkValidity()'): raise ValueError('Form did not validate')
@@ -227,6 +240,7 @@ def settings_of(d):
 def start(d):
     s=settings_of(d); p=core.load_profile()
     if not resumes(p): raise ValueError('Import at least one resume first')
+    if s['auto'] and p.get('profile_review_required'): raise ValueError('Review and save the imported profile before auto submission')
     if s['auto'] and not (p.get('name') and p.get('email') and d.get('approved') is True): raise ValueError('Save name and email and approve the batch before auto submission')
     if not RUN_LOCK.acquire(False): raise ValueError('A run is already active')
     try:
@@ -238,7 +252,7 @@ def start(d):
 
 def run(p,s):
     try:
-        change(phase='discovering'); urls=search_web(s['roles'],s['queries'],STOP,log); boards=json.loads((core.ROOT/'boards.json').read_text())+p.get('extra_boards',[])
+        change(phase='discovering'); urls=search_web(s['roles'],s['queries'],STOP,log,p.get('state','')); boards=json.loads((core.ROOT/'boards.json').read_text())+p.get('extra_boards',[])
         boards += [b for u in urls if (b:=board_from_url(u))]; unique={ (b[0],b[1].lower()):b for b in reversed(boards)}
         current={}
         def save(j):
@@ -276,7 +290,7 @@ def run(p,s):
         with core.connect() as db: statuses={r['id']:r['status'] for r in db.execute('SELECT id,status FROM jobs')}
         for j in current.values():
             m=match(j,p,s['roles'])
-            if statuses.get(j['id']) in ('new','queued') and eligible(j,m,s): ranked.append((j,m))
+            if statuses.get(j['id']) in ('new','queued') and eligible(j,m,s) and not intake.pending(p,j['id']): ranked.append((j,m))
         ranked.sort(key=lambda x:(x[1]['geo'] in ('Indiana','home state'),x[1]['geo'].startswith('US remote'),x[1]['relocation'].startswith('mentioned'),x[1]['score']),reverse=True)
         def fingerprint(j): return tuple(norm(j[k]) for k in ('company','title','location'))
         with core.connect() as db: already={fingerprint(dict(r)) for r in db.execute("SELECT company,title,location FROM jobs WHERE status IN ('submitted','interview','rejected','offer','needs_review')")}
@@ -322,8 +336,10 @@ def run(p,s):
                             else: route.abort()
                         except Exception: route.abort()
                     ctx.route('**/*',route_req); page=ctx.new_page(); page.goto(j['apply_url'],wait_until='domcontentloaded',timeout=25000)
-                    rp={**p,'resume':m['resume']['path']}; generic_submit(page,rp,site); browser.close()
+                    rp={**p,'resume':m['resume']['path'],'_job_answers':intake.job_answers(i,p)}; generic_submit(page,rp,site); browser.close()
                 core.update_status([i],'submitted','Observed configured employer confirmation; resume: '+m['resume']['name']); inc('submitted'); log('Confirmed: '+j['company']+' — '+j['title'])
+            except intake.MissingQuestions as e:
+                intake.record(i,e.questions); core.update_status([i],'queued','Awaiting answers; no submission attempted'); inc('review'); log('Questions needed: '+j['company']+' — '+str(e)[:160])
             except Exception as e:
                 core.update_status([i],'needs_review',str(e)[:450]+'; verify employer before retrying'); inc('review'); log('Review: '+j['company']+' — '+str(e)[:160])
             time.sleep(2)

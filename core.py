@@ -14,7 +14,7 @@ ROLES=['data analyst','business intelligence analyst','reporting analyst','data 
 SKILLS=['python','sql','pandas','numpy','scikit-learn','machine learning','java','javascript','typescript','c++','c#','linux','git','docker','excel','tableau','power bi','postgresql','mysql','sqlite','html','css','react','aws','azure','networking','troubleshooting','windows','active directory','statistics','r','c','rest api','technical support','data visualization','etl','tensorflow','pytorch','bash','computer science']
 STATES='AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC'.split()
 STATE_NAMES='Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|Florida|Georgia|Hawaii|Idaho|Illinois|Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland|Massachusetts|Michigan|Minnesota|Mississippi|Missouri|Montana|Nebraska|Nevada|New Hampshire|New Jersey|New Mexico|New York|North Carolina|North Dakota|Ohio|Oklahoma|Oregon|Pennsylvania|Rhode Island|South Carolina|South Dakota|Tennessee|Texas|Utah|Vermont|Virginia|Washington|West Virginia|Wisconsin|Wyoming|District of Columbia'.split('|')
-DEFAULT={'name':'','email':'','phone':'','city':'Indianapolis','state':'IN','linkedin':'','github':'','website':'','resume':'','resume_text':'','skills':[],'roles':ROLES,'allowed_origins':[],'recipes':[]}
+DEFAULT={'name':'','email':'','phone':'','city':'','state':'','linkedin':'','github':'','website':'','resume':'','resume_text':'','skills':[],'roles':ROLES,'allowed_origins':[],'recipes':[]}
 
 def load_profile():
     return {**DEFAULT, **(json.loads(PROFILE.read_text()) if PROFILE.exists() else {})}
@@ -70,10 +70,10 @@ def classify(j,p):
     us=bool(states or re.search(r'\b(?:USA|U\.S\.|United States)\b',loc,re.I))
     foreign=bool(re.search(r'\b(canada|india|united kingdom|germany|france|australia|europe|london|toronto|singapore|brazil|mexico|poland|ireland)\b',loc,re.I))
     if foreign and not us: geo='outside US / verify'
-    elif remote and us: geo='US remote / verify IN eligibility'
+    elif remote and us: geo='US remote / verify '+(p.get('state') or 'state')+' eligibility'
     elif remote: geo='remote / country unknown'
-    elif p['state'] in states or has(loc,'Indianapolis'): geo='Indiana' if p['state']=='IN' else 'home state'
-    elif states & {'IL','OH','MI','KY'}: geo='neighboring state'
+    elif p['state'] in states or (p.get('city') and has(loc,p['city']) and not states): geo='Indiana' if p['state']=='IN' else 'home state'
+    elif p['state']=='IN' and states & {'IL','OH','MI','KY'}: geo='neighboring state'
     elif us: geo='US relocation'
     else: geo='location unknown'
     if re.search(r'\b(?:no relocation|relocation (?:assistance|support) (?:is )?not (?:available|provided|offered)|does not (?:offer|provide) relocation)\b',desc): relocation='not offered'

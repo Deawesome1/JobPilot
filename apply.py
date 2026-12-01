@@ -13,7 +13,7 @@ def allowed(url,p):
 
 def known_values(p):
     parts=p['name'].strip().split()
-    return {**{k:p.get(k,'') for k in ('name','email','phone','city','state','linkedin','github','website','resume')},'first_name':parts[0] if parts else '', 'last_name':' '.join(parts[1:])}
+    return {**{k:p.get(k,'') for k in ('name','email','phone','city','state','postal_code','country','linkedin','github','website','school','degree','major','graduation_year','resume')},'first_name':p.get('first_name') or (parts[0] if parts else ''), 'last_name':p.get('last_name') or ' '.join(parts[1:])}
 
 def prefill(page,p):
     values=known_values(p); filled=[]

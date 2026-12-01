@@ -2,7 +2,7 @@ import base64, json, os, secrets, sys, csv, io, webbrowser, threading
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
-import core, autopilot
+import core, autopilot, profile_intake as intake
 TOKEN=secrets.token_urlsafe(32)
 PORT=int(os.environ.get('JOBPILOT_PORT','8795'))
 HOST=f'127.0.0.1:{PORT}'
@@ -35,6 +35,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get('X-JobPilot-Token')!=TOKEN: return self.send({'error':'Invalid token'},403)
         try:
             if path=='/api/profile': return self.send(core.load_profile())
+            if path=='/api/questions': return self.send(intake.pending(core.load_profile()))
             if path=='/api/run': return self.send(autopilot.state())
             if path=='/api/recommend': return self.send(autopilot.recommend(core.load_profile()))
             if path=='/api/jobs': return self.send(core.all_jobs())
@@ -57,10 +58,16 @@ class Handler(BaseHTTPRequestHandler):
                 finally: LOCK.release()
             if path=='/api/stop': autopilot.STOP.set(); return self.send({'ok':True})
             if autopilot.state()['running']: return self.send({'error':'Stop or finish the current run before changing data'},409)
+            if path=='/api/question-answer': return self.send(intake.answer(d['id'],d['value'],d.get('reuse') is True))
             if path=='/api/profile':
                 p=core.load_profile()
-                for k in ('name','email','phone','city','state','linkedin','github','website','skills','roles','allowed_origins','answers','crawl_origins','crawl_urls','extra_boards','auto_sites'):
+                for k in (*intake.FIELDS,'skills','roles','allowed_origins','answers','crawl_origins','crawl_urls','extra_boards','auto_sites'):
                     if k in d: p[k]=d[k]
+                if all(k in d for k in intake.FIELDS):
+                    if p.get('state'):
+                        p['state']=intake.STATES.get(p['state'].lower(),p['state'].upper())
+                        if p['state'] not in core.STATES: raise ValueError('Use a valid US state abbreviation or name')
+                    p['profile_review_required']=False
                 core.save_profile(p); return self.send({'ok':True})
             if path=='/api/resume':
                 blob=base64.b64decode(d['data'],validate=True)
