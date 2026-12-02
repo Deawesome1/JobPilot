@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "JobPilot Application Assistant",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "On-demand job application detection, profile autofill and approved answer memory.",
   "permissions": [
     "activeTab",
@@ -11,5 +11,8 @@
   "action": {
     "default_title": "JobPilot",
     "default_popup": "popup.html"
-  }
+  },
+  "host_permissions": [
+    "http://127.0.0.1/*"
+  ]
 }

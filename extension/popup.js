@@ -15,13 +15,16 @@ async function load(){const x=await api.storage.local.get('jobpilot');memory=x.j
 async function store(){await api.storage.local.set({jobpilot:memory})}
 async function active(){const [t]=await api.tabs.query({active:true,currentWindow:true});if(!t||t.id==null)throw Error('No active tab');return t}
 async function inject(t,func,args=[]){const result=await api.scripting.executeScript({target:{tabId:t.id},func,args});if(!result.length)throw Error('No result from page');return result[0].result}
-function dashboard(action,answers){
+function dashboard(action,data){
     if(location.origin!=='http://127.0.0.1:8795')throw Error('Open JobPilot at http://127.0.0.1:8795 first');
     const token=document.querySelector('meta[name=jobpilot-token]')?.content;
     if(!token)throw Error('This is not the JobPilot dashboard');
     const headers={'X-JobPilot-Token':token,'Content-Type':'application/json'};
-    return fetch(action==='import'?'/api/extension-profile':'/api/extension-learn',{method:action==='import'?'GET':'POST',headers,...(action==='import'?{}:{body:JSON.stringify({answers})})}).then(async r=>{let d=await r.json();if(!r.ok)throw Error(d.error||'Dashboard request failed');return d});
+    const endpoints={import:['extension-profile','GET'],bank:['bank','GET'],observe:['bank-observe','POST'],edit:['bank-edit','POST'],pending:['bank-pending-answer','POST'],rank:['resume-rank','POST']};const [path,method]=endpoints[action];
+    return fetch('/api/'+path,{method,headers,...(method==='GET'?{}:{body:JSON.stringify(data)})}).then(async r=>{let d=await r.json();if(!r.ok)throw Error(d.error||'Dashboard request failed');return d});
 }
+async function bridge(action,data={}){const tabs=await api.tabs.query({url:'http://127.0.0.1/*'});const t=tabs.find(x=>{try{return new URL(x.url).origin==='http://127.0.0.1:8795'}catch{return false}});if(!t)throw Error('Keep JobPilot dashboard open at http://127.0.0.1:8795');return inject(t,dashboard,[action,data])}
+let mapping={},bankCache={questions:[],pending:[]};
 // Runs only in the active page, on explicit user invocation. Never reads existing field values.
 function inspectPage(action,expected,plan){
     const norm=s=>String(s||'').toLowerCase().trim().replace(/\s+/g,' ').replace(/[*:]+$/,'').trim();
@@ -47,7 +50,7 @@ function inspectPage(action,expected,plan){
     const signal=/\b(?:apply|application|applicant|career|candidate|resume|résumé|cover letter|employment)\b/i.test(heading)||/\/(?:jobs?|careers?|apply|applications?)(?:\/|$)/i.test(location.pathname);
     const contact=unique.some(m=>/email|phone|name/.test(m.label)), resume=nodes.some(e=>e.type==='file'&&visible(e));
     if(!((signal||ats)&&(contact||resume)&&unique.length>=2))return {error:'No recognizable application form in the main frame. Open the actual application step.'};
-    if(action==='scan')return {url:location.href,origin:location.origin,fields:unique,signal:ats?'Recruiting platform':'Application-like form'};
+    if(action==='scan')return {url:location.href,origin:location.origin,fields:unique,jobTitle:(document.querySelector('h1')?.innerText||document.title).slice(0,200),jobContext:[...document.querySelectorAll('main,article')].slice(0,2).map(e=>e.innerText).join(' ').slice(0,5000),signal:ats?'Recruiting platform':'Application-like form'};
     if(expected!==location.href)return {error:'Page changed; scan again'};
     let filled=0,skipped=0;
     for(const item of plan){
@@ -66,12 +69,9 @@ function inspectPage(action,expected,plan){
     }
     return {filled,skipped};
 }
+function bankNorm(s){return String(s||'').toLowerCase().replace(/[^a-z0-9+#]+/g,' ').trim()}
 function known(m){
-    const lookup=(obj)=>Object.entries(obj||{}).find(([k])=>norm(k)===m.label)?.[1];
-    let v=lookup(memory.sites[snapshot.origin])||lookup(memory.answers);
-    const k=Object.keys(aliases).find(k=>aliases[k].includes(m.label));
-    if(!v&&k){v=memory.fields[k];if(!v&&k==='first_name')v=String(memory.fields.name||'').split(/\s+/)[0];if(!v&&k==='last_name')v=String(memory.fields.name||'').split(/\s+/).slice(1).join(' ')}
-    v=typeof v==='string'?v:'';
+    let info=mapping[bankNorm(m.label)];let v=info?.answer||'';
     if(m.options.length&&!m.options.includes(v))return '';
     return v;
 }
@@ -81,26 +81,25 @@ function render(){
     for(const m of snapshot.fields){
         const box=make('article'), title=make('strong',m.label+(m.required?' *':''));box.append(title);
         if(m.filled){box.append(make('small','Already filled — not read or changed'));$('fields').append(box);continue}
-        const value=known(m);let input;
+        const value=known(m), info=mapping[bankNorm(m.label)];box.append(make('small',info?.id?'Question bank: '+info.label:info?.pending?'New question queued for review':'Not reusable / unsupported'));let input;
         if(m.type==='select'){input=make('select');input.append(new Option('Choose…',''));for(const option of m.options)input.append(new Option(option,option))}
         else{input=make(m.type==='textarea'?'textarea':'input');if(input.tagName==='INPUT')input.type='text'}
         input.value=value;box.append(input);
         const label=make('label'), check=make('input');check.type='checkbox';check.checked=!!value;label.append(check,document.createTextNode(' Include in autofill'));box.append(label);
-        const scope=make('select');scope.append(new Option('This site only','site'),new Option('All sites with identical question','all'));box.append(scope);
-        const save=make('button','Remember this answer');save.onclick=async()=>{try{
+        const save=make('button','Save answer to shared bank');save.disabled=!info||(!info.pending&&!info.reusable);save.onclick=async()=>{try{
             if(!input.value.trim()||input.value.length>3000||blocked.test(m.label))throw Error('Answer not eligible for storage');
-            if(scope.value==='all'){if(!confirm('Reuse this answer on unrelated employers with the same question?'))return;memory.answers[m.label]=input.value.trim()}
-            else{memory.sites[snapshot.origin]||={};memory.sites[snapshot.origin][m.label]=input.value.trim()}
-            await store();check.checked=true;status('Answer saved locally; fill it when ready.')
+            if(info.id){if(info.answer&&info.answer!==input.value&&!confirm('Replace the existing shared answer?'))return;await bridge('edit',{id:info.id,answer:input.value});info.answer=input.value}
+            else if(info.pending){await bridge('pending',{id:info.pending,answer:input.value})}
+            check.checked=true;status(info.pending?'Proposed answer saved; confirm equivalence or create a new question in dashboard.':'Shared question bank updated.')
         }catch(e){status(e.message)}};box.append(save);
         fields.push({m,input,check});$('fields').append(box);
     }
     $('fill').disabled=!fields.length;
 }
 function action(id,fn){$(id).onclick=async()=>{try{$(id).disabled=true;await fn()}catch(e){status(e.message)}finally{$(id).disabled=id==='fill'&&!fields.length}}}
-action('import',async()=>{await load();const t=await active();const p=await inject(t,dashboard,['import',{}]);memory.fields=p.fields||{};for(const [k,v] of Object.entries(p.answers||{}))if(!blocked.test(k)&&typeof v==='string')memory.answers[k]=v;await store();status('Reviewed profile imported. Open an application tab and scan.')});
-action('sync',async()=>{await load();if(!confirm('Copy globally reusable answers to JobPilot? Existing profile answers are not overwritten.'))return;const t=await active(),r=await inject(t,dashboard,['sync',memory.answers]);status('Synced '+r.accepted+' new answers to dashboard.')});
+action('import',async()=>{bankCache=await bridge('bank');status('Shared bank connected: '+bankCache.questions.length+' questions. Open an application and scan.')});
+action('sync',async()=>{await load();bankCache=await bridge('bank');status('Shared bank refreshed. Old local answers are not imported automatically; enter or review them in the shared bank.')});
 action('clear',async()=>{if(!confirm('Erase local extension profile and answers? Dashboard data is unchanged.'))return;await api.storage.local.remove('jobpilot');snapshot=null;fields=[];$('fields').replaceChildren();$('fill').disabled=true;status('Extension memory cleared.')});
-action('scan',async()=>{snapshot=null;fields=[];$('fields').replaceChildren();$('fill').disabled=true;await load();const t=await active(),r=await inject(t,inspectPage,['scan',null,[]]);if(r.error)throw Error(r.error);snapshot=r;tabId=t.id;render();status(r.signal+' — '+r.fields.length+' supported fields. Review before filling.')});
-action('fill',async()=>{const t=await active();if(!snapshot||t.id!==tabId)throw Error('Scan this tab first');const plan=fields.filter(x=>x.check.checked&&x.input.value.trim()).map(x=>({...x.m,value:x.input.value}));if(!plan.length)throw Error('Select at least one answer');if(!confirm('Fill '+plan.length+' fields on '+snapshot.origin+'? Nothing will be submitted.'))return;const r=await inject(t,inspectPage,['fill',snapshot.url,plan]);if(r.error)throw Error(r.error);status('Filled '+r.filled+'; skipped '+r.skipped+'. Verify the form before submitting.')});
+action('scan',async()=>{snapshot=null;fields=[];$('fields').replaceChildren();$('fill').disabled=true;await load();const t=await active(),r=await inject(t,inspectPage,['scan',null,[]]);if(r.error)throw Error(r.error);snapshot=r;tabId=t.id;const result=await bridge('observe',{labels:r.fields.map(x=>x.label),origin:r.origin});mapping=result.matches;render();$('resumeChoice').replaceChildren();let rank=make('button','Compare résumés for this application');rank.onclick=async()=>{rank.disabled=true;try{let result=await bridge('rank',{title:r.jobTitle,description:r.jobContext});let best=result.ai?result.ranked.find(x=>x.id===result.ai.id):result.ranked[0];$('resumeChoice').append(make('p',best?'Suggested résumé: '+best.name+' · '+best.score+'/100'+(result.ai?' — '+result.ai.reason:''):'No résumé available.'));for(const row of result.ranked)$('resumeChoice').append(make('small',row.name+' — '+row.score+'/100'));}catch(e){status(e.message)}finally{rank.disabled=false}};$('resumeChoice').append(rank);status(r.signal+' — '+r.fields.length+' supported fields. New questions added to review queue.')});
+action('fill',async()=>{const t=await active();if(!snapshot||t.id!==tabId)throw Error('Scan this tab first');const fresh=(await bridge('observe',{labels:snapshot.fields.map(x=>x.label),origin:snapshot.origin})).matches;const plan=fields.filter(x=>x.check.checked&&x.input.value.trim()).map(x=>{let key=bankNorm(x.m.label),old=mapping[key],latest=fresh[key];if(old?.id&&(!latest||latest.id!==old.id||latest.answer!==old.answer))throw Error('Shared question changed; scan again before filling');return {...x.m,value:x.input.value}});if(!plan.length)throw Error('Select at least one answer');if(!confirm('Fill '+plan.length+' fields on '+snapshot.origin+'? Nothing will be submitted.'))return;const r=await inject(t,inspectPage,['fill',snapshot.url,plan]);if(r.error)throw Error(r.error);status('Filled '+r.filled+'; skipped '+r.skipped+'. Verify the form before submitting.')});
 load().catch(e=>status(e.message));

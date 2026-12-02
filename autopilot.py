@@ -5,7 +5,7 @@ from urllib.parse import urlsplit, urlencode
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.robotparser import RobotFileParser
 from html.parser import HTMLParser
-import core, apply, profile_intake as intake, discovery_ai
+import core, apply, profile_intake as intake, discovery_ai, resume_library
 
 EXTRA_ROLES = {
  'python':['python developer','automation engineer','automation analyst','software developer','data analyst'],
@@ -49,7 +49,7 @@ def match(j,p,roles):
     for r in rs:
         rp={**p,'skills':r.get('skills',[]),'roles':roles}; m=core.classify(j,rp)
         # Resume-specific target titles break ties, rather than mixing skills across resumes.
-        affinity=sum(core.has(j['title'],s) for s in r.get('roles',[])); options.append((m['score'],affinity,len(m['skills']),r,m))
+        affinity=resume_library.suitability(r,j['title'],j['description'],roles)['score']; options.append((m['score'],affinity,len(m['skills']),r,m))
     if not options: return None
     _,_,_,r,m=max(options,key=lambda x:x[:3]); return {**m,'resume':r}
 

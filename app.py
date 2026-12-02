@@ -2,7 +2,7 @@ import base64, json, os, secrets, sys, csv, io, webbrowser, threading
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
-import core, autopilot, profile_intake as intake
+import core, autopilot, profile_intake as intake, question_bank as bank, resume_library as library
 TOKEN=secrets.token_urlsafe(32)
 PORT=int(os.environ.get('JOBPILOT_PORT','8795'))
 HOST=f'127.0.0.1:{PORT}'
@@ -31,10 +31,13 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed(): return self.send({'error':'Invalid host'},403)
         path=urlsplit(self.path).path
         if path=='/': return self.send((core.ROOT/'index.html').read_text().replace('TOKEN_PLACEHOLDER',TOKEN),ctype='text/html; charset=utf-8')
-        if path in ('/ui.js','/style.css'): return self.send((core.ROOT/path[1:]).read_bytes(),ctype='text/javascript' if path.endswith('.js') else 'text/css')
+        if path in ('/ui.js','/knowledge.js','/style.css'): return self.send((core.ROOT/path[1:]).read_bytes(),ctype='text/javascript' if path.endswith('.js') else 'text/css')
         if self.headers.get('X-JobPilot-Token')!=TOKEN: return self.send({'error':'Invalid token'},403)
         try:
             if path=='/api/profile': return self.send(core.load_profile())
+            if path=='/api/bank': return self.send(bank.snapshot())
+            if path=='/api/resumes':
+                p=core.load_profile(); return self.send(library.list_resumes(autopilot.resumes(p),p.get('roles',[])))
             if path=='/api/extension-profile':
                 p=core.load_profile()
                 if p.get('profile_review_required'): raise ValueError('Review and save your profile before importing it into the extension')
@@ -65,6 +68,27 @@ class Handler(BaseHTTPRequestHandler):
                 finally: LOCK.release()
             if path=='/api/stop': autopilot.STOP.set(); return self.send({'ok':True})
             if autopilot.state()['running']: return self.send({'error':'Stop or finish the current run before changing data'},409)
+            if path=='/api/bank-observe': return self.send(bank.observe(d['labels'],str(d.get('origin',''))[:300]))
+            if path=='/api/bank-edit': return self.send(bank.edit(d['id'],d.get('answer',''),d.get('label'),d.get('category'),d.get('overview')))
+            if path=='/api/bank-delete': return self.send(bank.delete(d['id']))
+            if path=='/api/bank-alias-delete': return self.send(bank.remove_alias(d['id'],d['label']))
+            if path=='/api/bank-create': return self.send(bank.create(d['label'],d.get('category','Custom'),d.get('answer',''),d.get('overview',False)))
+            if path=='/api/bank-pending-answer': return self.send(bank.pending_answer(d['id'],d['answer']))
+            if path=='/api/bank-resolve': return self.send(bank.resolve(d['id'],d['decision'],d.get('target',''),d.get('answer')))
+            if path=='/api/bank-analyze': return self.send(bank.analyze())
+            if path=='/api/resume-rank':
+                p=core.load_profile(); return self.send(library.ai_choose(autopilot.resumes(p),str(d.get('title','')),str(d.get('description',''))))
+            if path=='/api/resume-edit':
+                p=core.load_profile(); rs=autopilot.resumes(p); selected=next((x for x in rs if x['id']==d['id']),None)
+                if not selected: raise ValueError('Unknown résumé')
+                if d.get('remove') is True:
+                    rs=[x for x in rs if x['id']!=d['id']]
+                    if p.get('resume')==selected['path']:
+                        p['resume']=rs[-1]['path'] if rs else ''; p['resume_text']=rs[-1]['text'] if rs else ''
+                else:
+                    selected['roles']=[str(x).strip()[:100] for x in d.get('roles',[])[:80] if str(x).strip()]
+                    selected['name']=str(d.get('name') or selected['name'])[:200]
+                p['resumes']=rs; core.save_profile(p); return self.send({'ok':True})
             if path=='/api/bookmarks': core.set_bookmarks(d['ids'],d['saved']); return self.send({'ok':True})
             if path=='/api/extension-learn':
                 answers=d.get('answers',{})

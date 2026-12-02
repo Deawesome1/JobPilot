@@ -290,7 +290,9 @@ def save_ai_reviews(reviews):
         db.executemany('UPDATE jobs SET ai_score=?,ai_reason=? WHERE id=?',[(v[0],v[1],k) for k,v in reviews.items()])
 
 def all_jobs():
-    p=load_profile()
+    import resume_library as library
+    import autopilot
+    p=load_profile(); rs=autopilot.resumes(p)
     with connect() as db: rows=[dict(r) for r in db.execute('SELECT * FROM jobs')]
     now=time.time(); result=[]
     for r in rows:
@@ -299,7 +301,7 @@ def all_jobs():
             if not r['bookmarked'] and r['status']=='new': continue
             r.update(description='',recommended=0,latest_search=0,ai_score=-1,ai_reason='',expired=True)
         else: r['expired']=False
-        r.update(classify(r,p)); result.append(r)
+        r.update(classify(r,p)); ranked=library.ranked(rs,r['title'],r['description'],p.get('roles',[])); r['resume_matches']=ranked; result.append(r)
     return sorted(result,key=lambda x:(x['recommended'],x['ai_score'],x['score'],x['seen']),reverse=True)
 
 def update_status(ids,status,note=''):
