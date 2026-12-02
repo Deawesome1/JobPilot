@@ -301,10 +301,13 @@ def run(p,s):
             current[i]=dict(j,id=i)
         if not s['auto'] and s['remote'] and s['queries'] and not STOP.is_set():
             n=0
-            for j in discovery_ai.himalayas_jobs(s['roles'],STOP,log,s['queries']):
-                if STOP.is_set(): break
-                if any(core.title_matches(j['title'],r) for r in s['roles']): save(j); n+=1
-            log(f'Himalayas: {n} matching remote listings'); change(discovered=len(current))
+            try:
+                for j in discovery_ai.himalayas_jobs(s['roles'],STOP,log,s['queries']):
+                    if STOP.is_set(): break
+                    if any(core.title_matches(j['title'],r) for r in s['roles']): save(j); n+=1
+                log(f'Himalayas: {n} matching remote listings')
+            except Exception as e: log('Himalayas source incomplete: '+str(e)[:120])
+            finally: change(discovered=len(current))
         for b in list(unique.values())[:300]:
             if STOP.is_set(): break
             try:
@@ -362,6 +365,8 @@ def run(p,s):
                 reviews=discovery_ai.semantic_review([j for _,j in sorted(shortlist,key=lambda x:x[0],reverse=True)],s['roles'],p.get('skills',[]),log,STOP)
             core.save_ai_reviews(reviews)
             log(f'Saved {len(current)} title matches to the Job library; {len(suggested)} match the selected filters.')
+            if not current: log('No links found. Review source errors, try fewer broader titles, enable remote search, or add verified employer boards.')
+            elif not suggested: log('Links found but none pass recommendation filters; use Latest search to see all retained matches and review home state, score, years and relocation settings.')
             log('Search only: no applications submitted. Links are retained, even if a later scan does not find them.')
             return
         with core.connect() as db: statuses={r['id']:r['status'] for r in db.execute('SELECT id,status FROM jobs')}

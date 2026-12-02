@@ -69,7 +69,7 @@ function inspectPage(action,expected,plan){
 function known(m){
     const lookup=(obj)=>Object.entries(obj||{}).find(([k])=>norm(k)===m.label)?.[1];
     let v=lookup(memory.sites[snapshot.origin])||lookup(memory.answers);
-    const k=Object.keys(aliases).find(k=>aliases[k].includes(m.label))||ac[m.autocomplete];
+    const k=Object.keys(aliases).find(k=>aliases[k].includes(m.label));
     if(!v&&k){v=memory.fields[k];if(!v&&k==='first_name')v=String(memory.fields.name||'').split(/\s+/)[0];if(!v&&k==='last_name')v=String(memory.fields.name||'').split(/\s+/).slice(1).join(' ')}
     v=typeof v==='string'?v:'';
     if(m.options.length&&!m.options.includes(v))return '';
@@ -101,6 +101,6 @@ function action(id,fn){$(id).onclick=async()=>{try{$(id).disabled=true;await fn(
 action('import',async()=>{await load();const t=await active();const p=await inject(t,dashboard,['import',{}]);memory.fields=p.fields||{};for(const [k,v] of Object.entries(p.answers||{}))if(!blocked.test(k)&&typeof v==='string')memory.answers[k]=v;await store();status('Reviewed profile imported. Open an application tab and scan.')});
 action('sync',async()=>{await load();if(!confirm('Copy globally reusable answers to JobPilot? Existing profile answers are not overwritten.'))return;const t=await active(),r=await inject(t,dashboard,['sync',memory.answers]);status('Synced '+r.accepted+' new answers to dashboard.')});
 action('clear',async()=>{if(!confirm('Erase local extension profile and answers? Dashboard data is unchanged.'))return;await api.storage.local.remove('jobpilot');snapshot=null;fields=[];$('fields').replaceChildren();$('fill').disabled=true;status('Extension memory cleared.')});
-action('scan',async()=>{await load();const t=await active(),r=await inject(t,inspectPage,['scan',null,[]]);if(r.error)throw Error(r.error);snapshot=r;tabId=t.id;render();status(r.signal+' — '+r.fields.length+' supported fields. Review before filling.')});
+action('scan',async()=>{snapshot=null;fields=[];$('fields').replaceChildren();$('fill').disabled=true;await load();const t=await active(),r=await inject(t,inspectPage,['scan',null,[]]);if(r.error)throw Error(r.error);snapshot=r;tabId=t.id;render();status(r.signal+' — '+r.fields.length+' supported fields. Review before filling.')});
 action('fill',async()=>{const t=await active();if(!snapshot||t.id!==tabId)throw Error('Scan this tab first');const plan=fields.filter(x=>x.check.checked&&x.input.value.trim()).map(x=>({...x.m,value:x.input.value}));if(!plan.length)throw Error('Select at least one answer');if(!confirm('Fill '+plan.length+' fields on '+snapshot.origin+'? Nothing will be submitted.'))return;const r=await inject(t,inspectPage,['fill',snapshot.url,plan]);if(r.error)throw Error(r.error);status('Filled '+r.filled+'; skipped '+r.skipped+'. Verify the form before submitting.')});
 load().catch(e=>status(e.message));
