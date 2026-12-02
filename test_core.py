@@ -41,6 +41,29 @@ class Test(unittest.TestCase):
         self.assertEqual(len(found),1)
         self.assertEqual(found[0]['description'],'SQL')
         self.assertEqual([c.args[0] for c in mock.call_args_list],[base+'/jobs?content=true',base+'/jobs',base+'/jobs/1'])
+    def test_bookmarks_survive_refresh(self):
+        with core.connect() as db: ident=core.upsert(db,self.job())
+        core.set_bookmarks([ident],True)
+        core.mark_search_results([ident],{ident})
+        with core.connect() as db: core.upsert(db,self.job(description='Updated SQL'))
+        row=next(j for j in core.all_jobs() if j['id']==ident)
+        self.assertEqual((row['bookmarked'],row['latest_search'],row['recommended']),(1,1,1))
+        core.mark_search_results([],set())
+        row=next(j for j in core.all_jobs() if j['id']==ident)
+        self.assertEqual((row['bookmarked'],row['latest_search']),(1,0))
+        core.set_bookmarks([ident],False)
+        self.assertTrue(any(j['id']==ident for j in core.all_jobs()))
+    def test_smartrecruiters(self):
+        rows={'content':[{'id':'123','name':'Data Analyst'}],'totalFound':1}
+        detail={'name':'Data Analyst','location':{'city':'Indianapolis','region':'IN','country':'US'},'postingUrl':'https://jobs.smartrecruiters.com/example/123','jobAd':{'sections':{'jobDescription':{'text':'<p>SQL</p>'}}}}
+        with patch('core.get_json',side_effect=[rows,detail]),patch('core.time.sleep'):
+            j=next(core.board_jobs('smartrecruiters','example','Example',['data analyst']))
+        self.assertEqual(j['description'],'SQL')
+        self.assertEqual(j['apply_url'],detail['postingUrl'])
+    def test_title_variants(self):
+        self.assertTrue(core.title_matches('System Administrator','systems administrator'))
+        self.assertTrue(core.title_matches('Quality Assurance Analyst','qa analyst'))
+        self.assertFalse(core.title_matches('Marketing Manager','data analyst'))
     def test_lever(self):
         with patch('core.get_json',return_value=[{'text':'QA Engineer','categories':{'location':'Remote'},'descriptionPlain':'Python','hostedUrl':'https://example.com/1','applyUrl':'https://example.com/2','workplaceType':'remote'}]):
             self.assertEqual(next(core.board_jobs('lever','example','Example'))['remote'],1)

@@ -23,6 +23,16 @@ def save_profile(p):
     tmp=PROFILE.with_suffix('.tmp'); tmp.write_text(json.dumps(p,indent=2)); tmp.chmod(0o600); tmp.replace(PROFILE)
 def has(text,term):
     return bool(re.search(r'(?<![\w+#])'+re.escape(term)+r'(?![\w+#])',text,re.I))
+def title_matches(title,role):
+    # Normalize separators and common singular/plural spelling variants without fuzzy word guessing.
+    def clean(s):
+        s=re.sub(r'[^a-z0-9+#]+',' ',s.lower()).strip()
+        s=re.sub(r'\bsystems\b','system',s)
+        s=re.sub(r'\b(?:qa|quality assurance)\b','quality assurance',s)
+        s=re.sub(r'\b(?:it|information technology)\b','information technology',s)
+        return s
+    return bool(clean(role)) and has(clean(title),clean(role))
+
 def skills_in(text):
     return [s for s in SKILLS if has(text,s)]
 class Strip(HTMLParser):
@@ -50,6 +60,13 @@ def origin(url):
 def connect():
     db=sqlite3.connect(DATA/'jobs.sqlite3',timeout=20); db.row_factory=sqlite3.Row
     db.execute('''CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, source TEXT, company TEXT, title TEXT, location TEXT, description TEXT, url TEXT, apply_url TEXT, remote INTEGER, seen INTEGER, status TEXT DEFAULT 'new', note TEXT DEFAULT '')''')
+    columns={row['name'] for row in db.execute('PRAGMA table_info(jobs)')}
+    for name in ('bookmarked','first_seen','latest_search','recommended'):
+        if name not in columns:
+            try: db.execute('ALTER TABLE jobs ADD COLUMN '+name+' INTEGER NOT NULL DEFAULT 0')
+            except sqlite3.OperationalError as e:
+                if 'duplicate column' not in str(e).lower(): raise
+    db.execute('UPDATE jobs SET first_seen=seen WHERE first_seen=0')
     db.commit()
     try:
         with db: yield db
@@ -61,7 +78,7 @@ def upsert(db,j):
     u=urlsplit(j['url']); q=urlencode(sorted((k,v) for k,v in parse_qsl(u.query) if not k.lower().startswith('utm_') and k.lower() not in ('ref','source','gh_src'))); canonical=urlunsplit((u.scheme,u.netloc.lower(),u.path.rstrip('/'),q,'')); key=hashlib.sha256(canonical.encode()).hexdigest()[:24]
     fields=('source','company','title','location','description','url','apply_url','remote')
     vals=[j.get(k,'') for k in fields]
-    db.execute('INSERT INTO jobs(id,'+','.join(fields)+',seen) VALUES ('+','.join('?' for _ in range(10))+') ON CONFLICT(id) DO UPDATE SET '+','.join(f'{k}=excluded.{k}' for k in fields)+',seen=excluded.seen',[key,*vals,int(time.time())]); return key
+    db.execute('INSERT INTO jobs(id,'+','.join(fields)+',seen) VALUES ('+','.join('?' for _ in range(10))+') ON CONFLICT(id) DO UPDATE SET '+','.join(f'{k}=excluded.{k}' for k in fields)+',seen=excluded.seen',[key,*vals,int(time.time())]); db.execute('UPDATE jobs SET first_seen=seen WHERE id=? AND first_seen=0',(key,)); return key
 
 def classify(j,p):
     title=j['title'].lower(); desc=j['description'].lower(); loc=j['location']; t=title+' '+desc
@@ -80,7 +97,7 @@ def classify(j,p):
     if re.search(r'\b(?:no relocation|relocation (?:assistance|support) (?:is )?not (?:available|provided|offered)|does not (?:offer|provide) relocation)\b',desc): relocation='not offered'
     elif re.search(r'\b(?:relocation assistance|relocation reimbursement|relocation package|relocation support|relocation stipend|paid relocation)\b',desc): relocation='mentioned — verify'
     else: relocation='unknown'
-    hits=[r for r in p['roles'] if has(title,r)]
+    hits=[r for r in p['roles'] if title_matches(title,r)]
     skills=[s for s in p['skills'] if has(t,s)]
     requested=skills_in(t); missing=[s for s in requested if s not in p['skills']]
     senior=bool(re.search(r'\b(senior|sr\.?|staff|principal|director|manager|lead|architect|head of)\b',title))
@@ -120,7 +137,7 @@ def greenhouse_rows(base,roles=None):
     except ResponseTooLarge:
         pass
     for row in get_json(base+'/jobs')['jobs']:
-        if roles and not any(has(row['title'],role) for role in roles):
+        if roles and not any(title_matches(row['title'],role) for role in roles):
             continue
         ident=quote(str(row['id']),safe='')
         # Fail closed if a listing vanishes or has no usable description.
@@ -152,7 +169,83 @@ def board_jobs(source,board,company,roles=None):
         for r in raw:
             if r.get('isListed') is False: continue
             yield dict(source=source,company=company,title=r['title'],location=r.get('location') or '',description=r.get('descriptionPlain') or plain(r.get('descriptionHtml')),url=r['jobUrl'],apply_url=r.get('applyUrl') or r['jobUrl'],remote=int(bool(r.get('isRemote'))))
+    elif source=='smartrecruiters':
+        yield from smartrecruiters(slug,company,roles)
     else: raise ValueError('Unknown board provider')
+
+def smartrecruiters(slug,company,roles=None):
+    base=f'https://api.smartrecruiters.com/v1/companies/{slug}/postings'
+    for offset in range(0,2000,100):
+        data=get_json(base+'?'+urlencode({'limit':100,'offset':offset,'country':'US'}))
+        rows=data['content']
+        for row in rows:
+            if roles and not any(title_matches(row.get('name',''),role) for role in roles): continue
+            ident=row.get('id') or row.get('uuid')
+            if not ident: continue
+            try: detail=get_json(base+'/'+quote(str(ident),safe=''))
+            except HTTPError as e:
+                if e.code in (404,410): continue
+                raise
+            finally: time.sleep(.25)
+            loc=detail.get('location') or row.get('location') or {}
+            if loc.get('country','US').upper() not in ('US','USA','UNITED STATES'): continue
+            location=', '.join(str(loc[k]) for k in ('city','region','country') if loc.get(k))
+            if loc.get('remote'): location='Remote - '+location
+            sections=(detail.get('jobAd') or {}).get('sections') or {}
+            desc=' '.join(plain(x.get('text','')) for k,x in sections.items() if isinstance(x,dict) and k!='companyDescription')
+            url=detail.get('postingUrl') or 'https://jobs.smartrecruiters.com/'+slug+'/'+quote(str(ident),safe='')
+            apply_url=detail.get('applyUrl') or url
+            if not desc.strip(): continue
+            yield dict(source='smartrecruiters',company=company,title=detail.get('name') or row['name'],location=location,description=desc,url=url,apply_url=apply_url,remote=int(bool(loc.get('remote'))))
+        if len(rows)<100 or offset+len(rows)>=int(data.get('totalFound',offset+len(rows))): return
+        time.sleep(.5)
+
+def jobicy_jobs(report=lambda message: None):
+    """Key-free public feed. One refresh per hour; cached pages are reusable locally."""
+    cache=DATA/'jobicy-public.json'
+    now=time.time()
+    previous={}
+    try: previous=json.loads(cache.read_text())
+    except (OSError,ValueError): pass
+    if now-float(previous.get('attempted',0))<3600:
+        report('Jobicy: using cached public feed (refresh limited to once per hour)')
+        rows=previous.get('rows',[])
+    else:
+        # Persist even a failed attempt to avoid repeated requests on throttling.
+        def persist(payload):
+            tmp=cache.with_suffix('.tmp')
+            tmp.write_text(json.dumps(payload)); tmp.chmod(0o600); tmp.replace(cache)
+        persist({'attempted':now,'rows':previous.get('rows',[])})
+        rows=[]; cursor=None
+        for _ in range(5):
+            q={'count':100,'geo':'usa'}
+            if cursor: q['cursor']=cursor
+            try: data=get_json('https://jobicy.com/api/jobs?'+urlencode(q))
+            except Exception as e:
+                report('Jobicy refresh incomplete: '+str(e)[:100]); break
+            rows.extend(data['jobs'])
+            next_cursor=data.get('nextCursor')
+            if not next_cursor or next_cursor==cursor: break
+            cursor=next_cursor; time.sleep(.5)
+        persist({'attempted':now,'rows':rows})
+    for row in rows:
+        url=row.get('url','')
+        if urlsplit(url).hostname not in ('jobicy.com','www.jobicy.com'): continue
+        title=row.get('jobTitle'); company=row.get('companyName')
+        if not title or not company: continue
+        # USA-filtered feed; the original region remains visible for verification.
+        yield dict(source='jobicy',company=company,title=title,location='Remote - United States eligibility: '+str(row.get('jobGeo') or 'verify'),description=plain(row.get('jobDescription') or row.get('jobExcerpt')),url=url,apply_url=url,remote=1)
+
+def set_bookmarks(ids,saved):
+    if not isinstance(ids,list) or len(ids)>10000 or any(not isinstance(i,str) for i in ids): raise ValueError('Invalid job IDs')
+    if type(saved) is not bool: raise ValueError('Expected a boolean bookmark value')
+    with connect() as db:
+        db.executemany('UPDATE jobs SET bookmarked=? WHERE id=?',[(int(saved),i) for i in ids])
+
+def mark_search_results(ids,recommended):
+    with connect() as db:
+        db.execute('UPDATE jobs SET latest_search=0,recommended=0 WHERE latest_search!=0 OR recommended!=0')
+        db.executemany('UPDATE jobs SET latest_search=1,recommended=? WHERE id=?',[(int(i in recommended),i) for i in ids])
 
 def usajobs(keyword,location=''):
     key=os.environ.get('USAJOBS_API_KEY'); email=os.environ.get('USAJOBS_EMAIL')

@@ -41,8 +41,11 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/jobs': return self.send(core.all_jobs())
             if path=='/api/boards': return self.send(json.loads((core.ROOT/'boards.json').read_text()))
             if path=='/api/export':
-                out=io.StringIO(); cols=['id','company','title','location','score','geo','relocation','status','url','apply_url','note']; w=csv.DictWriter(out,fieldnames=cols,extrasaction='ignore'); w.writeheader()
-                for j in core.all_jobs(): w.writerow({k:("'"+str(v) if isinstance(v,str) and v.startswith(('=','+','-','@','\t','\r')) else v) for k,v in j.items()})
+                out=io.StringIO(); cols=['id','source','company','title','location','score','geo','relocation','status','bookmarked','first_seen','seen','latest_search','recommended','url','apply_url','note']; w=csv.DictWriter(out,fieldnames=cols,extrasaction='ignore'); w.writeheader()
+                saved_only=urlsplit(self.path).query=='saved=1'
+                for j in core.all_jobs():
+                    if saved_only and not j['bookmarked']: continue
+                    w.writerow({k:("'"+str(v) if isinstance(v,str) and v.startswith(('=','+','-','@','\t','\r')) else v) for k,v in j.items()})
                 return self.send(out.getvalue(),ctype='text/csv')
             return self.send({'error':'Not found'},404)
         except Exception as e: return self.send({'error':str(e)},400)
@@ -58,6 +61,7 @@ class Handler(BaseHTTPRequestHandler):
                 finally: LOCK.release()
             if path=='/api/stop': autopilot.STOP.set(); return self.send({'ok':True})
             if autopilot.state()['running']: return self.send({'error':'Stop or finish the current run before changing data'},409)
+            if path=='/api/bookmarks': core.set_bookmarks(d['ids'],d['saved']); return self.send({'ok':True})
             if path=='/api/question-answer': return self.send(intake.answer(d['id'],d['value'],d.get('reuse') is True))
             if path=='/api/profile':
                 p=core.load_profile()

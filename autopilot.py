@@ -276,7 +276,7 @@ def settings_of(d):
 
 def start(d):
     s=settings_of(d); p=core.load_profile(); s['home_state']=p.get('state','')
-    if not resumes(p): raise ValueError('Import at least one resume first')
+    if s['auto'] and not resumes(p): raise ValueError('Import at least one resume first')
     if s['auto'] and p.get('profile_review_required'): raise ValueError('Review and save the imported profile before auto submission')
     if s['auto'] and not (p.get('name') and p.get('email') and d.get('approved') is True): raise ValueError('Save name and email and approve the batch before auto submission')
     if not RUN_LOCK.acquire(False): raise ValueError('A run is already active')
@@ -302,7 +302,7 @@ def run(p,s):
                 n=0
                 for j in core.board_jobs(*b,roles=s['roles']):
                     if STOP.is_set(): break
-                    if any(core.has(j['title'],r) for r in s['roles']): save(j); n+=1
+                    if any(core.title_matches(j['title'],r) for r in s['roles']): save(j); n+=1
                 log(f'{b[2]}: {n} title matches'); change(discovered=len(current))
             except core.HTTPError as e:
                 if e.code in (404,410): log(f'{b[2]}: board unavailable ({e.code}); verify its provider and identifier in Discovery sources')
@@ -310,12 +310,21 @@ def run(p,s):
             except Exception as e: log(f'{b[2]}: {str(e)[:160]}')
             finally: change(discovered=len(current))
             time.sleep(.5)
+        if not s['auto'] and s['remote'] and not STOP.is_set():
+            try:
+                n=0
+                for j in core.jobicy_jobs(log):
+                    if STOP.is_set(): break
+                    if any(core.title_matches(j['title'],r) for r in s['roles']): save(j); n+=1
+                log(f'Jobicy: {n} title matches (source listing links)')
+            except Exception as e: log('Jobicy: '+str(e)[:160])
+            finally: change(discovered=len(current))
         approved=set(p.get('crawl_origins',[])); crawl=list(dict.fromkeys(p.get('crawl_urls',[])+[u for u in urls if (urlsplit(u).scheme+'://'+urlsplit(u).netloc.lower()) in approved]))
         for u in crawl[:250]:
             if STOP.is_set(): break
             try:
                 for j in scrape(u,approved):
-                    if any(core.has(j['title'],r) for r in s['roles']): save(j)
+                    if any(core.title_matches(j['title'],r) for r in s['roles']): save(j)
                 change(discovered=len(current))
             except Exception as e: log('Crawl '+urlsplit(u).netloc+': '+str(e)[:160])
         if os.getenv('USAJOBS_API_KEY') and os.getenv('USAJOBS_EMAIL'):
@@ -324,10 +333,20 @@ def run(p,s):
                 try:
                     for j in core.usajobs(role):
                         if STOP.is_set(): break
-                        if any(core.has(j['title'],r) for r in s['roles']): save(j)
+                        if any(core.title_matches(j['title'],r) for r in s['roles']): save(j)
                     change(discovered=len(current))
                 except Exception as e: log('USAJOBS: '+str(e)[:160]); break
         change(phase='ranking'); ranked=[]
+        if not s['auto']:
+            suggested=set()
+            for i,j in current.items():
+                m=match(j,p,s['roles']) or core.classify(j,{**p,'roles':s['roles']})
+                if eligible(j,m,s): suggested.add(i)
+            core.mark_search_results(current,suggested)
+            change(discovered=len(current),eligible=len(suggested))
+            log(f'Saved {len(current)} title matches to the Job library; {len(suggested)} match the selected filters.')
+            log('Search only: no applications submitted. Links are retained, even if a later scan does not find them.')
+            return
         with core.connect() as db: statuses={r['id']:r['status'] for r in db.execute('SELECT id,status FROM jobs')}
         for j in current.values():
             m=match(j,p,s['roles'])
