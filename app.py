@@ -35,6 +35,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get('X-JobPilot-Token')!=TOKEN: return self.send({'error':'Invalid token'},403)
         try:
             if path=='/api/profile': return self.send(core.load_profile())
+            if path=='/api/extension-profile':
+                p=core.load_profile()
+                if p.get('profile_review_required'): raise ValueError('Review and save your profile before importing it into the extension')
+                return self.send({'fields':{k:p.get(k,'') for k in intake.FIELDS},'answers':p.get('answers',{})})
             if path=='/api/questions': return self.send(intake.pending(core.load_profile()))
             if path=='/api/run': return self.send(autopilot.state())
             if path=='/api/recommend': return self.send(autopilot.recommend(core.load_profile()))
@@ -62,6 +66,14 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/stop': autopilot.STOP.set(); return self.send({'ok':True})
             if autopilot.state()['running']: return self.send({'error':'Stop or finish the current run before changing data'},409)
             if path=='/api/bookmarks': core.set_bookmarks(d['ids'],d['saved']); return self.send({'ok':True})
+            if path=='/api/extension-learn':
+                answers=d.get('answers',{})
+                if not isinstance(answers,dict) or len(answers)>200: raise ValueError('Invalid answers')
+                p=core.load_profile(); existing=dict(p.get('answers',{})); accepted=0
+                for k,v in answers.items():
+                    if not isinstance(k,str) or not isinstance(v,str) or not k.strip() or not v.strip() or len(k)>300 or len(v)>3000 or intake.SENSITIVE.search(k): continue
+                    if not any(intake.norm(k)==intake.norm(old) for old in existing): existing[k]=v; accepted+=1
+                p['answers']=existing; core.save_profile(p); return self.send({'accepted':accepted})
             if path=='/api/question-answer': return self.send(intake.answer(d['id'],d['value'],d.get('reuse') is True))
             if path=='/api/profile':
                 p=core.load_profile()
@@ -88,8 +100,9 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e: return self.send({'error':str(e)},400)
 
 if __name__=='__main__':
-    os.umask(0o077); print(f'JobPilot: http://{HOST} (Ctrl+C to stop)',flush=True)
+    os.umask(0o077)
     server=ThreadingHTTPServer(('127.0.0.1',PORT),Handler)
+    print(f'JobPilot: http://{HOST} (Ctrl+C to stop)',flush=True)
     if '--no-browser' not in sys.argv: threading.Timer(.5,lambda:webbrowser.open(f'http://{HOST}')).start()
     try: server.serve_forever()
     except KeyboardInterrupt: pass

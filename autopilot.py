@@ -5,7 +5,7 @@ from urllib.parse import urlsplit, urlencode
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.robotparser import RobotFileParser
 from html.parser import HTMLParser
-import core, apply, profile_intake as intake
+import core, apply, profile_intake as intake, discovery_ai
 
 EXTRA_ROLES = {
  'python':['python developer','automation engineer','automation analyst','software developer','data analyst'],
@@ -142,7 +142,7 @@ def board_from_url(url):
 
 def search_web(roles,limit,stop,report,home_state=''):
     key=os.getenv('BRAVE_SEARCH_API_KEY'); urls=[]
-    if not key: report('No web search API key; using public boards, permitted career URLs and (in remote search mode) Jobicy.'); return urls
+    if not key: report('No general web search key; using public boards, permitted career URLs and role-driven remote feeds.'); return urls
     # Round-robin across regions and titles; never send resume, email or personal details.
     regions=[core.STATE_NAMES[core.STATES.index(home_state)] if home_state in core.STATES else 'United States','United States remote','United States relocation assistance']
     for n in range(limit):
@@ -272,7 +272,7 @@ def settings_of(d):
     if not roles or len(roles)>150 or any(len(x)>100 for x in roles): raise ValueError('Enter 1–150 target titles, at most 100 characters each')
     reloc=d.get('relocation','assistance')
     if reloc not in ('none','assistance','any'): raise ValueError('Invalid relocation setting')
-    return dict(roles=roles,min_score=max(48,min(100,int(d.get('min_score',60)))),max_years=max(3,min(8,int(d.get('max_years',3)))),limit=max(1,min(100,int(d.get('limit',50)))),queries=max(0,min(150,int(d.get('queries',12)))),relocation=reloc,remote=d.get('remote') is True,auto=d.get('auto') is True)
+    return dict(roles=roles,min_score=max(48,min(100,int(d.get('min_score',60)))),max_years=max(3,min(8,int(d.get('max_years',3)))),limit=max(1,min(100,int(d.get('limit',50)))),queries=max(0,min(150,int(d.get('queries',12)))),relocation=reloc,remote=d.get('remote') is True,auto=d.get('auto') is True,ai=d.get('ai') is True)
 
 def start(d):
     s=settings_of(d); p=core.load_profile(); s['home_state']=p.get('state','')
@@ -289,13 +289,22 @@ def start(d):
 
 def run(p,s):
     try:
-        change(phase='discovering'); urls=search_web(s['roles'],s['queries'],STOP,log,p.get('state','')); boards=json.loads((core.ROOT/'boards.json').read_text())+p.get('extra_boards',[])
+        change(phase='discovering'); s={**s,'roles':list(s['roles'])}
+        if not s['auto'] and s.get('ai'):
+            s['roles']=discovery_ai.expand_roles(s['roles'],p.get('skills',[]),log)
+        urls=search_web(s['roles'],s['queries'],STOP,log,p.get('state','')); boards=json.loads((core.ROOT/'boards.json').read_text())+p.get('extra_boards',[])
         boards += [b for u in urls if (b:=board_from_url(u))]; unique={ (b[0],b[1].lower()):b for b in reversed(boards)}
         current={}
         def save(j):
             if not core.origin(j['url']) or not core.origin(j['apply_url']): return
             with core.connect() as db: i=core.upsert(db,j)
             current[i]=dict(j,id=i)
+        if not s['auto'] and s['remote'] and s['queries'] and not STOP.is_set():
+            n=0
+            for j in discovery_ai.himalayas_jobs(s['roles'],STOP,log,s['queries']):
+                if STOP.is_set(): break
+                if any(core.title_matches(j['title'],r) for r in s['roles']): save(j); n+=1
+            log(f'Himalayas: {n} matching remote listings'); change(discovered=len(current))
         for b in list(unique.values())[:300]:
             if STOP.is_set(): break
             try:
@@ -338,14 +347,20 @@ def run(p,s):
                 except Exception as e: log('USAJOBS: '+str(e)[:160]); break
         change(phase='ranking'); ranked=[]
         if not s['auto']:
-            suggested=set()
+            suggested=set(); shortlist=[]
             with core.connect() as db:
                 handled={r['id'] for r in db.execute("SELECT id FROM jobs WHERE status IN ('submitted','interview','rejected','offer','skipped')")}
             for i,j in current.items():
                 m=match(j,p,s['roles']) or core.classify(j,{**p,'roles':s['roles']})
-                if i not in handled and eligible(j,m,s): suggested.add(i)
+                if i not in handled and eligible(j,m,s):
+                    suggested.add(i); shortlist.append((m['score'],j))
             core.mark_search_results(current,suggested)
             change(discovered=len(current),eligible=len(suggested))
+            reviews={}
+            if s.get('ai') and not STOP.is_set():
+                change(phase='AI review')
+                reviews=discovery_ai.semantic_review([j for _,j in sorted(shortlist,key=lambda x:x[0],reverse=True)],s['roles'],p.get('skills',[]),log,STOP)
+            core.save_ai_reviews(reviews)
             log(f'Saved {len(current)} title matches to the Job library; {len(suggested)} match the selected filters.')
             log('Search only: no applications submitted. Links are retained, even if a later scan does not find them.')
             return

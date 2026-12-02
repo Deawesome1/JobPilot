@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "JobPilot Application Assistant",
+  "version": "0.5.0",
+  "description": "On-demand job application detection, profile autofill and approved answer memory.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "action": {
+    "default_title": "JobPilot",
+    "default_popup": "popup.html"
+  }
+}

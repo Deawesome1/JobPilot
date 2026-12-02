@@ -66,6 +66,11 @@ def connect():
             try: db.execute('ALTER TABLE jobs ADD COLUMN '+name+' INTEGER NOT NULL DEFAULT 0')
             except sqlite3.OperationalError as e:
                 if 'duplicate column' not in str(e).lower(): raise
+    for name,decl in (('ai_score','INTEGER NOT NULL DEFAULT -1'),('ai_reason',"TEXT NOT NULL DEFAULT ''"),('expires','INTEGER NOT NULL DEFAULT 0')):
+        if name not in columns:
+            try: db.execute('ALTER TABLE jobs ADD COLUMN '+name+' '+decl)
+            except sqlite3.OperationalError as e:
+                if 'duplicate column' not in str(e).lower(): raise
     if 'first_seen' not in columns:
         db.execute('UPDATE jobs SET first_seen=seen WHERE first_seen=0')
     db.commit()
@@ -79,7 +84,7 @@ def upsert(db,j):
     u=urlsplit(j['url']); q=urlencode(sorted((k,v) for k,v in parse_qsl(u.query) if not k.lower().startswith('utm_') and k.lower() not in ('ref','source','gh_src'))); canonical=urlunsplit((u.scheme,u.netloc.lower(),u.path.rstrip('/'),q,'')); key=hashlib.sha256(canonical.encode()).hexdigest()[:24]
     fields=('source','company','title','location','description','url','apply_url','remote')
     vals=[j.get(k,'') for k in fields]
-    db.execute('INSERT INTO jobs(id,'+','.join(fields)+',seen) VALUES ('+','.join('?' for _ in range(10))+') ON CONFLICT(id) DO UPDATE SET '+','.join(f'{k}=excluded.{k}' for k in fields)+',seen=excluded.seen',[key,*vals,int(time.time())]); db.execute('UPDATE jobs SET first_seen=seen WHERE id=? AND first_seen=0',(key,)); return key
+    db.execute('INSERT INTO jobs(id,'+','.join(fields)+',seen) VALUES ('+','.join('?' for _ in range(10))+') ON CONFLICT(id) DO UPDATE SET '+','.join(f'{k}=excluded.{k}' for k in fields)+',seen=excluded.seen',[key,*vals,int(time.time())]); db.execute('UPDATE jobs SET first_seen=seen WHERE id=? AND first_seen=0',(key,)); db.execute('UPDATE jobs SET expires=? WHERE id=?',(int(j.get('expires') or 0),key)); return key
 
 def classify(j,p):
     title=j['title'].lower(); desc=j['description'].lower(); loc=j['location']; t=title+' '+desc
@@ -279,11 +284,23 @@ def discover(boards, federal=False):
                 except Exception as e: counts.append({'board':'USAJOBS '+term,'error':str(e)})
     return counts
 
+def save_ai_reviews(reviews):
+    with connect() as db:
+        db.execute("UPDATE jobs SET ai_score=-1,ai_reason='' WHERE ai_score!=-1")
+        db.executemany('UPDATE jobs SET ai_score=?,ai_reason=? WHERE id=?',[(v[0],v[1],k) for k,v in reviews.items()])
+
 def all_jobs():
     p=load_profile()
     with connect() as db: rows=[dict(r) for r in db.execute('SELECT * FROM jobs')]
-    for r in rows: r.update(classify(r,p))
-    return sorted(rows,key=lambda x:(x['score'],x['seen']),reverse=True)
+    now=time.time(); result=[]
+    for r in rows:
+        if r['expires'] and r['expires']<=now:
+            # Preserve personal bookmark/history links, but remove expired source listings from active display.
+            if not r['bookmarked'] and r['status']=='new': continue
+            r.update(description='',recommended=0,latest_search=0,ai_score=-1,ai_reason='',expired=True)
+        else: r['expired']=False
+        r.update(classify(r,p)); result.append(r)
+    return sorted(result,key=lambda x:(x['recommended'],x['ai_score'],x['score'],x['seen']),reverse=True)
 
 def update_status(ids,status,note=''):
     if status not in ('new','queued','opened','submitted','needs_review','skipped','interview','rejected','offer'): raise ValueError('Invalid status')
