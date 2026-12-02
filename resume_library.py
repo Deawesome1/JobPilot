@@ -1,5 +1,6 @@
 """Resume-specific role tags and transparent relevance rankings."""
 import core, discovery_ai, re
+from functools import lru_cache
 from pathlib import Path
 GROUPS={
  'Data analysis':('data analyst|business intelligence|reporting analyst|business analyst','sql|python|excel|pandas|tableau|power bi|statistics'),
@@ -12,7 +13,10 @@ GROUPS={
  'Cloud / DevOps':('devops|cloud engineer|site reliability|platform engineer','docker|linux|aws|azure|bash|git|networking')
 }
 def tags(r):
-    text=r.get('text',''); skills=set(r.get('skills',[]))
+    return _tags(r.get('text',''),tuple(sorted(set(r.get('skills',[])))))
+@lru_cache(maxsize=64)
+def _tags(text,skill_tuple):
+    skills=set(skill_tuple)
     out={}
     for name,(roles,wanted) in GROUPS.items():
         skillset=wanted.split('|'); hits=[s for s in skillset if s in skills]
@@ -20,9 +24,9 @@ def tags(r):
         score=min(100,round(80*len(hits)/len(skillset))+min(20,10*len(title_hits)))
         if score: out[name]={'score':score,'skills':hits,'title_evidence':title_hits}
     return out
-def suitability(r,title,description='',roles=()):
+def suitability(r,title,description='',roles=(),req=None):
     text=r.get('text',''); skills=set(r.get('skills',[]))
-    req=core.skills_in(description+' '+title)
+    if req is None: req=core.skills_in(description+' '+title)
     overlap=[s for s in req if s in skills]
     # Role preference is an explicit applicant choice, not a claim of competence.
     preferred=any(core.title_matches(title,t) for t in r.get('roles',[]))
@@ -31,10 +35,11 @@ def suitability(r,title,description='',roles=()):
     baseline=max(group_scores,default=0)
     score=min(100,round(65*len(overlap)/len(req)) if req else round(.6*baseline))
     score=min(100,score+round(.25*baseline)+15*int(exact)+10*int(preferred))
-    return {'id':r['id'],'name':r['name'],'score':score,'matched_skills':overlap,'missing_skills':[s for s in req if s not in skills],
+    return {'id':r['id'],'name':r['name'],'title':title,'score':score,'matched_skills':overlap,'missing_skills':[s for s in req if s not in skills],
             'preferred_title':preferred,'reason':'Skill overlap, role evidence and explicit résumé preferences; not a qualification guarantee.'}
 def ranked(resumes,title,description='',roles=()):
-    return sorted([suitability(r,title,description,roles) for r in resumes if Path(r['path']).is_file()],
+    req=core.skills_in(description+' '+title)
+    return sorted([suitability(r,title,description,roles,req) for r in resumes if Path(r['path']).is_file()],
                   key=lambda x:(x['score'],x['preferred_title'],len(x['matched_skills'])),reverse=True)
 def list_resumes(resumes,roles):
     return [{'id':r['id'],'name':r['name'],'roles':r.get('roles',[]),'skills':r.get('skills',[]),'tags':tags(r),

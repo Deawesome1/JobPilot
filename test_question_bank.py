@@ -22,6 +22,11 @@ class KnowledgeTests(unittest.TestCase):
     def test_conflict(self):
         bank.edit('targetsalary','80000');obs=bank.observe(['Annual compensation expectation'])['matches']['annual compensation expectation']['pending']
         with self.assertRaises(ValueError): bank.resolve(obs,'merge','targetsalary','90000')
+    def test_alias_removal_is_respected(self):
+        bank.add_alias('targetsalary','Preferred starting annual salary')
+        self.assertEqual(bank.observe(['Preferred starting annual salary'])['matches']['preferred starting annual salary']['id'],'targetsalary')
+        bank.remove_alias('targetsalary','Preferred starting annual salary')
+        self.assertEqual(bank.observe(['Preferred starting annual salary'])['matches'],{})
     def test_sensitive(self):
         self.assertEqual(bank.observe(['Social Security Number','Password','Date of birth'])['matches'],{})
     def test_resume_selection(self):

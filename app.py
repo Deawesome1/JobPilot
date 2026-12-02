@@ -71,11 +71,15 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/bank-observe': return self.send(bank.observe(d['labels'],str(d.get('origin',''))[:300]))
             if path=='/api/bank-edit': return self.send(bank.edit(d['id'],d.get('answer',''),d.get('label'),d.get('category'),d.get('overview')))
             if path=='/api/bank-delete': return self.send(bank.delete(d['id']))
+            if path=='/api/bank-alias-add': return self.send(bank.add_alias(d['id'],d['label']))
             if path=='/api/bank-alias-delete': return self.send(bank.remove_alias(d['id'],d['label']))
             if path=='/api/bank-create': return self.send(bank.create(d['label'],d.get('category','Custom'),d.get('answer',''),d.get('overview',False)))
             if path=='/api/bank-pending-answer': return self.send(bank.pending_answer(d['id'],d['answer']))
             if path=='/api/bank-resolve': return self.send(bank.resolve(d['id'],d['decision'],d.get('target',''),d.get('answer')))
-            if path=='/api/bank-analyze': return self.send(bank.analyze())
+            if path=='/api/bank-analyze':
+                ids=d.get('ids');
+                if ids is not None and (not isinstance(ids,list) or len(ids)>150 or any(not isinstance(x,str) for x in ids)): raise ValueError('Invalid observations')
+                return self.send(bank.analyze(ids))
             if path=='/api/resume-rank':
                 p=core.load_profile(); return self.send(library.ai_choose(autopilot.resumes(p),str(d.get('title','')),str(d.get('description',''))))
             if path=='/api/resume-edit':
