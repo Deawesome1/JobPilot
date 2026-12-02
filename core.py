@@ -66,7 +66,8 @@ def connect():
             try: db.execute('ALTER TABLE jobs ADD COLUMN '+name+' INTEGER NOT NULL DEFAULT 0')
             except sqlite3.OperationalError as e:
                 if 'duplicate column' not in str(e).lower(): raise
-    db.execute('UPDATE jobs SET first_seen=seen WHERE first_seen=0')
+    if 'first_seen' not in columns:
+        db.execute('UPDATE jobs SET first_seen=seen WHERE first_seen=0')
     db.commit()
     try:
         with db: yield db

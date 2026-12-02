@@ -60,6 +60,17 @@ class Test(unittest.TestCase):
             j=next(core.board_jobs('smartrecruiters','example','Example',['data analyst']))
         self.assertEqual(j['description'],'SQL')
         self.assertEqual(j['apply_url'],detail['postingUrl'])
+    def test_jobicy_public_feed(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        row={'url':'https://jobicy.com/jobs/example','jobTitle':'Data Analyst','companyName':'Example','jobGeo':'USA','jobDescription':'<p>SQL</p>'}
+        with TemporaryDirectory() as root,patch('core.DATA',Path(root)),patch('core.get_json',return_value={'jobs':[row],'nextCursor':None}) as fetch:
+            first=list(core.jobicy_jobs())
+            second=list(core.jobicy_jobs())
+        self.assertEqual(first,second)
+        self.assertEqual(first[0]['url'],row['url'])
+        self.assertEqual(first[0]['source'],'jobicy')
+        self.assertEqual(fetch.call_count,1)
     def test_title_variants(self):
         self.assertTrue(core.title_matches('System Administrator','systems administrator'))
         self.assertTrue(core.title_matches('Quality Assurance Analyst','qa analyst'))

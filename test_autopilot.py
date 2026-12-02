@@ -27,10 +27,17 @@ class AutoTests(unittest.TestCase):
     def test_mock_run_and_duplicate(self):
         core.save_profile(self.p); s=a.settings_of({'roles':['data analyst'],'auto':False}); a.STOP.clear(); a.RUN_LOCK.acquire(); a.change(running=True,phase='starting',log=[])
         with patch.object(a,'search_web',return_value=[]),patch.object(core,'board_jobs',return_value=[self.job()]),patch.object(a.time,'sleep'),patch.dict(os.environ,{'USAJOBS_API_KEY':'','USAJOBS_EMAIL':''}): a.run(self.p,s)
-        self.assertEqual(len(core.all_jobs()),1); self.assertEqual(core.all_jobs()[0]['status'],'queued'); self.assertTrue((core.DATA/'last_run.json').exists())
+        self.assertEqual(len(core.all_jobs()),1); self.assertEqual(core.all_jobs()[0]['status'],'new'); self.assertTrue((core.DATA/'last_run.json').exists())
         core.update_status([core.all_jobs()[0]['id']],'submitted'); a.RUN_LOCK.acquire(); a.change(running=True,phase='starting',log=[])
-        with patch.object(a,'search_web',return_value=[]),patch.object(core,'board_jobs',return_value=[self.job(url='https://example.com/job/2')]),patch.object(a.time,'sleep'),patch.dict(os.environ,{'USAJOBS_API_KEY':'','USAJOBS_EMAIL':''}): a.run(self.p,s)
+        with patch.object(a,'search_web',return_value=[]),patch.object(core,'board_jobs',return_value=[self.job()]),patch.object(a.time,'sleep'),patch.dict(os.environ,{'USAJOBS_API_KEY':'','USAJOBS_EMAIL':''}): a.run(self.p,s)
         self.assertEqual(a.state()['eligible'],0)
+        self.assertEqual(core.all_jobs()[0]['status'],'submitted')
+    def test_search_without_resume(self):
+        p=dict(core.DEFAULT,state='IN',city='Indianapolis'); core.save_profile(p)
+        s=a.settings_of({'roles':['data analyst'],'auto':False,'remote':False})
+        a.STOP.clear(); a.RUN_LOCK.acquire(); a.change(running=True,phase='starting',log=[])
+        with patch.object(a,'search_web',return_value=[]),patch.object(core,'board_jobs',return_value=[self.job()]),patch.object(a.time,'sleep'),patch.dict(os.environ,{'USAJOBS_API_KEY':'','USAJOBS_EMAIL':''}): a.run(p,s)
+        rows=core.all_jobs(); self.assertEqual(len(rows),1); self.assertEqual(rows[0]['latest_search'],1); self.assertEqual(rows[0]['status'],'new')
     @unittest.skipUnless(shutil.which('chromium'),'System Chromium not installed')
     def test_browser_confirm_and_unknown_question(self):
         from playwright.sync_api import sync_playwright

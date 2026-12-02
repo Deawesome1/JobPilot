@@ -137,18 +137,18 @@ def scrape(url,approved):
 
 def board_from_url(url):
     u=urlsplit(url); parts=u.path.strip('/').split('/'); host=u.hostname or ''
-    provider={'boards.greenhouse.io':'greenhouse','job-boards.greenhouse.io':'greenhouse','jobs.lever.co':'lever','jobs.ashbyhq.com':'ashby'}.get(host)
+    provider={'boards.greenhouse.io':'greenhouse','job-boards.greenhouse.io':'greenhouse','jobs.lever.co':'lever','jobs.ashbyhq.com':'ashby','jobs.smartrecruiters.com':'smartrecruiters'}.get(host)
     if provider and parts and re.fullmatch(r'[a-zA-Z0-9_-]{1,100}',parts[0]): return [provider,parts[0],parts[0]]
 
 def search_web(roles,limit,stop,report,home_state=''):
     key=os.getenv('BRAVE_SEARCH_API_KEY'); urls=[]
-    if not key: report('Web search API key absent; scanning configured public boards and career URLs only.'); return urls
+    if not key: report('No web search API key; using public boards, permitted career URLs and (in remote search mode) Jobicy.'); return urls
     # Round-robin across regions and titles; never send resume, email or personal details.
     regions=[core.STATE_NAMES[core.STATES.index(home_state)] if home_state in core.STATES else 'United States','United States remote','United States relocation assistance']
     for n in range(limit):
         if stop.is_set(): break
         role=roles[n%len(roles)]; region=regions[(n//len(roles)+n)%len(regions)]
-        q=f'"{role}" {region} (site:jobs.lever.co OR site:job-boards.greenhouse.io OR site:jobs.ashbyhq.com OR careers)'
+        q=f'"{role}" {region} (site:jobs.lever.co OR site:job-boards.greenhouse.io OR site:jobs.ashbyhq.com OR site:jobs.smartrecruiters.com OR careers)'
         try:
             r=core.get_json('https://api.search.brave.com/res/v1/web/search?'+urlencode({'q':q,'count':20,'country':'US','search_lang':'en'}),{'X-Subscription-Token':key})
             urls.extend(x['url'] for x in r.get('web',{}).get('results',[]) if x.get('url','').startswith('https://'))
@@ -339,9 +339,11 @@ def run(p,s):
         change(phase='ranking'); ranked=[]
         if not s['auto']:
             suggested=set()
+            with core.connect() as db:
+                handled={r['id'] for r in db.execute("SELECT id FROM jobs WHERE status IN ('submitted','interview','rejected','offer','skipped')")}
             for i,j in current.items():
                 m=match(j,p,s['roles']) or core.classify(j,{**p,'roles':s['roles']})
-                if eligible(j,m,s): suggested.add(i)
+                if i not in handled and eligible(j,m,s): suggested.add(i)
             core.mark_search_results(current,suggested)
             change(discovered=len(current),eligible=len(suggested))
             log(f'Saved {len(current)} title matches to the Job library; {len(suggested)} match the selected filters.')
